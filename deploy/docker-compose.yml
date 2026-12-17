@@ -1,0 +1,122 @@
+# AI Portal for Portainer, behind Traefik: Stacks > Add stack > Web editor, paste this file
+# (fixed network ranges, an internal network for the database,
+# named volumes, stack variables).
+#
+# Environment variables: "Load variables from .env file" with stack.env, or set at least:
+#   AIP_SECRET_KEY=<openssl rand -hex 32>   keep it: stored LDAP / SSO / AI-connection secrets are encrypted with it
+#   POSTGRES_PASSWORD=<a long random password>
+#
+# First sign-in: admin / admin. The portal asks for a new password, then Settings holds LDAP,
+# SSO (Keycloak) and AI connections. The LDAP_*, OIDC_* and AI_* variables only pre-fill those
+# settings on the very first start; after that, what you save in the portal wins.
+#
+# Endpoints (all on one host name):
+#   https://<AIP_HOSTNAME>/          the portal
+#   https://<AIP_HOSTNAME>/v1        OpenAI-compatible gateway (OpenCode, Open WebUI "OpenAI API", scripts)
+#   https://<AIP_HOSTNAME>/ollama    Ollama-compatible gateway (Open WebUI "Ollama API", ollama clients)
+name: ai-portal
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ai-portal:
+    image: ${AIP_IMAGE:-registry.example.local:5000/ai-portal}:${AIP_VERSION:-0.1.0}
+    container_name: ai-portal
+    env_file:
+      - path: stack.env
+        required: false
+    environment:
+      AIP_SECRET_KEY: ${AIP_SECRET_KEY:?set AIP_SECRET_KEY}
+      DATABASE_URL: postgresql://aiportal:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@ai-portal-db:5432/aiportal
+      AIP_PORTAL_URL: https://${AIP_HOSTNAME:-ai.example.local}
+      # Behind Traefik (HTTPS): HTTPS-only cookies.
+      AIP_SECURE_COOKIES: "1"
+      AIP_TIMEZONE: ${AIP_TIMEZONE:-Asia/Jerusalem}
+      AIP_LOG: ${AIP_LOG:-ai_portal=info}
+      # The organization root CA (if the image was built without it in ./certs). Needed only when Keycloak,
+      # LDAPS or an AI server use HTTPS with the organization's certificates. On the Docker host, once:
+      #   sudo mkdir -p /opt/ai-portal/certs
+      #   docker run --rm --entrypoint cat registry.example.local:5000/ai-portal:0.1.0 /etc/ssl/certs/ca-certificates.crt | sudo tee /opt/ai-portal/certs/ca-bundle.crt >/dev/null
+      #   cat org-ca.crt | sudo tee -a /opt/ai-portal/certs/ca-bundle.crt >/dev/null
+      # then remove the # from the next line and from the two volumes lines below.
+      # SSL_CERT_FILE: /certs/ca-bundle.crt
+    # proxy:    Traefik reaches the portal here.
+    # upstream: the portal's way out to OLLA / vLLM / Ollama, AD (LDAP) and Keycloak, in a fixed range
+    #           (AIP_SUBNET_UPSTREAM) that a host or network firewall rule can allow.
+    # backend:  only the portal and its database (internal: no route in or out of the Docker host).
+    networks:
+      - backend
+      - upstream
+      - proxy
+    ports:
+      # Direct port on the Docker host, for checks without Traefik: curl http://127.0.0.1:8091/healthz
+      - ${AIP_HTTP_BIND:-127.0.0.1}:${AIP_HTTP_PORT:-8091}:8080
+    depends_on:
+      ai-portal-db:
+        condition: service_healthy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-proxy}
+      - traefik.http.routers.ai-portal.rule=Host(`${AIP_HOSTNAME:-ai.example.local}`)
+      - traefik.http.routers.ai-portal.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.ai-portal.tls=true
+      - traefik.http.routers.ai-portal.service=ai-portal
+      - traefik.http.services.ai-portal.loadbalancer.server.port=8080
+      # No Traefik rate limit on purpose: Open WebUI sends every user's chat from one address, and the
+      # portal applies per-user limits itself (Settings > Default quota, group and user quotas).
+      # Streaming answers: Traefik passes Server-Sent Events through without buffering.
+    # (the image has its own healthcheck: ai-portal healthcheck)
+    # volumes:
+    #   - /opt/ai-portal/certs:/certs:ro
+    restart: unless-stopped
+    logging: *logging
+
+  ai-portal-db:
+    # Using an existing PostgreSQL server instead? Delete this service and depends_on, and point DATABASE_URL at it.
+    image: ${AIP_DB_IMAGE:-registry.example.local:5000/postgres:16}
+    container_name: ai-portal-db
+    environment:
+      POSTGRES_DB: aiportal
+      POSTGRES_USER: aiportal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    # Only on the internal network: not reachable from Traefik, other stacks or outside.
+    networks:
+      - backend
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiportal -d aiportal"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  # Fixed ranges. Change these if a range is taken.
+  # Docker can't change the range of an existing network: stop the stack, docker network rm the two, deploy again.
+  backend:
+    name: ${AIP_NETWORK_PREFIX:-ai-portal}-internal
+    internal: true
+    ipam:
+      config:
+        - subnet: ${AIP_SUBNET_INTERNAL:-172.16.24.0/24}
+  upstream:
+    name: ${AIP_NETWORK_PREFIX:-ai-portal}-upstream
+    ipam:
+      config:
+        - subnet: ${AIP_SUBNET_UPSTREAM:-172.16.26.0/24}
+  # Traefik's network, created outside this stack.
+  proxy:
+    external: true
+    name: ${TRAEFIK_NETWORK:-proxy}
+
+volumes:
+  # Fixed name, so removing and re-creating the stack finds the same data. Never "docker compose down -v".
+  pgdata:
+    name: ${AIP_DB_VOLUME:-ai-portal-pgdata}
