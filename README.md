@@ -48,11 +48,11 @@ The Vite dev server proxies `/api`, `/v1` and `/ollama` to `127.0.0.1:18080`.
 ## Build the image for the closed network
 
 ```powershell
-docker build -t ai-portal:0.1.0 .
+docker build -t ai-portal:0.1.1 .
 ```
 
 ```powershell
-docker save ai-portal:0.1.0 postgres:16 -o ai-portal-0.1.0-images.tar
+docker save ai-portal:0.1.1 postgres:16 -o ai-portal-0.1.1-images.tar
 ```
 
 Deployment (Portainer stack, Traefik, env variables): see `deploy/README.md`.

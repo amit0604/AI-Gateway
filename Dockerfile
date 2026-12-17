@@ -1,7 +1,7 @@
 # AI Portal: Rust gateway + API, React UI served by the same binary.
 #
 # Build on a machine WITH internet (base images from Docker Hub, crates and npm packages online):
-#   docker build -t ai-portal:0.1.0 .
+#   docker build -t ai-portal:0.1.1 .
 # Build from Nexus instead: --build-arg REGISTRY=registry.example.local:5000/
 #
 # Put the organization root CA in ./certs to trust Keycloak/LDAPS/AI servers that use it.

@@ -24,7 +24,7 @@ x-logging: &logging
 
 services:
   ai-portal:
-    image: ${AIP_IMAGE:-registry.example.local:5000/ai-portal}:${AIP_VERSION:-0.1.0}
+    image: ${AIP_IMAGE:-registry.example.local:5000/ai-portal}:${AIP_VERSION:-0.1.1}
     container_name: ai-portal
     env_file:
       - path: stack.env
@@ -40,7 +40,7 @@ services:
       # The organization root CA (if the image was built without it in ./certs). Needed only when Keycloak,
       # LDAPS or an AI server use HTTPS with the organization's certificates. On the Docker host, once:
       #   sudo mkdir -p /opt/ai-portal/certs
-      #   docker run --rm --entrypoint cat registry.example.local:5000/ai-portal:0.1.0 /etc/ssl/certs/ca-certificates.crt | sudo tee /opt/ai-portal/certs/ca-bundle.crt >/dev/null
+      #   docker run --rm --entrypoint cat registry.example.local:5000/ai-portal:0.1.1 /etc/ssl/certs/ca-certificates.crt | sudo tee /opt/ai-portal/certs/ca-bundle.crt >/dev/null
       #   cat org-ca.crt | sudo tee -a /opt/ai-portal/certs/ca-bundle.crt >/dev/null
       # then remove the # from the next line and from the two volumes lines below.
       # SSL_CERT_FILE: /certs/ca-bundle.crt

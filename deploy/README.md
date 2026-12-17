@@ -4,8 +4,8 @@ Files here:
 
 | File | What it is |
 |---|---|
-| `ai-portal-0.1.0-images.tar` | Docker images: `ai-portal:0.1.0` and `postgres:16` |
-| `ai-portal-0.1.0-images.tar.sha256` | Checksum, to verify the copy |
+| `ai-portal-0.1.1-images.tar` | Docker images: `ai-portal:0.1.1` and `postgres:16` |
+| `ai-portal-0.1.1-images.tar.sha256` | Checksum, to verify the copy |
 | `docker-compose.yml` | The Portainer stack (Traefik labels, internal network) |
 | `stack.env.example` | Stack variables: copy to `stack.env`, fill in the two secrets |
 
@@ -14,11 +14,11 @@ Files here:
 On the Docker host inside the network:
 
 ```sh
-sha256sum -c ai-portal-0.1.0-images.tar.sha256
-docker load -i ai-portal-0.1.0-images.tar
-docker tag ai-portal:0.1.0 registry.example.local:5000/ai-portal:0.1.0
+sha256sum -c ai-portal-0.1.1-images.tar.sha256
+docker load -i ai-portal-0.1.1-images.tar
+docker tag ai-portal:0.1.1 registry.example.local:5000/ai-portal:0.1.1
 docker tag postgres:16     registry.example.local:5000/postgres:16
-docker push registry.example.local:5000/ai-portal:0.1.0
+docker push registry.example.local:5000/ai-portal:0.1.1
 docker push registry.example.local:5000/postgres:16
 ```
 

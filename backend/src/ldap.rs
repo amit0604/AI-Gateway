@@ -17,7 +17,65 @@ pub struct LdapUser {
 
 pub enum LdapOutcome {
     Ok(LdapUser),
-    BadCredentials,
+    /// Sign-in refused; the reason is for the audit log, never for the client.
+    Rejected(String),
+}
+
+/// The name without a `DOMAIN\\` prefix.
+fn bare_name(input: &str) -> &str {
+    input.rsplit('\\').next().unwrap_or(input).trim()
+}
+
+/// Accepts `user`, `DOMAIN\\user` and `user@domain`.
+fn user_filter(attr: &str, input: &str) -> String {
+    let name = bare_name(input);
+    if name.contains('@') && !attr.eq_ignore_ascii_case("userPrincipalName") {
+        format!("(|({attr}={0})(userPrincipalName={0}))", ldap_escape(name))
+    } else {
+        format!("({attr}={})", ldap_escape(name))
+    }
+}
+
+/// The search filter for a sign-in. An extra filter that contains
+/// `{username}` (Open WebUI style) is the whole filter, with the typed name
+/// put in; any other extra filter is added to the username match.
+fn build_filter(attr: &str, extra: &str, input: &str) -> String {
+    let own = user_filter(attr, input);
+    if extra.is_empty() {
+        own
+    } else if extra.contains("{username}") {
+        let f = extra.replace("{username}", &ldap_escape(bare_name(input)));
+        if f.starts_with('(') { f } else { format!("({f})") }
+    } else {
+        let extra = if extra.starts_with('(') { extra.to_string() } else { format!("({extra})") };
+        format!("(&{own}{extra})")
+    }
+}
+
+/// Turns Active Directory's bind error ("... data 52e, ...") into plain words.
+fn bind_reason(text: &str) -> String {
+    let code = text
+        .split("data ")
+        .nth(1)
+        .map(|r| r.split(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or(""))
+        .unwrap_or("");
+    let plain = match code {
+        "52e" => "wrong password",
+        "525" => "user not found",
+        "530" => "not permitted to sign in at this time",
+        "531" => "not permitted to sign in from this workstation",
+        "532" => "password expired",
+        "533" => "account disabled",
+        "701" => "account expired",
+        "773" => "user must change password at next logon",
+        "775" => "account locked",
+        _ => "",
+    };
+    if plain.is_empty() {
+        format!("directory refused the password: {}", text.trim())
+    } else {
+        format!("{plain} (AD code {code})")
+    }
 }
 
 fn url(s: &LdapSettings) -> String {
@@ -50,17 +108,12 @@ fn cn_of(dn: &str) -> Option<String> {
 pub async fn authenticate(s: &LdapSettings, username: &str, password: &str) -> anyhow::Result<LdapOutcome> {
     if password.is_empty() {
         // An empty password is an anonymous bind in LDAP and would "succeed".
-        return Ok(LdapOutcome::BadCredentials);
+        return Ok(LdapOutcome::Rejected("empty password".into()));
     }
     let mut ldap = connect(s).await?;
     ldap.simple_bind(&s.app_dn, &s.app_password).await?.success()?;
 
-    let user_filter = format!("({}={})", s.attr_username, ldap_escape(username));
-    let filter = if s.search_filter.trim().is_empty() {
-        user_filter
-    } else {
-        format!("(&{}{})", user_filter, s.search_filter.trim())
-    };
+    let filter = build_filter(&s.attr_username, s.search_filter.trim(), username);
     let attrs = vec![
         s.attr_username.as_str(),
         s.attr_mail.as_str(),
@@ -71,23 +124,33 @@ pub async fn authenticate(s: &LdapSettings, username: &str, password: &str) -> a
         .search(&s.search_base, Scope::Subtree, &filter, attrs)
         .await?
         .success()?;
-    let Some(entry) = entries.into_iter().next() else {
-        ldap.unbind().await.ok();
-        return Ok(LdapOutcome::BadCredentials);
-    };
-    let entry = SearchEntry::construct(entry);
     ldap.unbind().await.ok();
+    // AD can add referrals to the results; only real entries count.
+    let mut found: Vec<SearchEntry> = entries
+        .into_iter()
+        .filter(|e| !e.is_ref() && !e.is_intermediate())
+        .map(SearchEntry::construct)
+        .collect();
+    if found.len() > 1 {
+        return Ok(LdapOutcome::Rejected(format!(
+            "{} entries match {filter} under {}",
+            found.len(),
+            s.search_base
+        )));
+    }
+    let Some(entry) = found.pop() else {
+        return Ok(LdapOutcome::Rejected(format!(
+            "no entry matches {filter} under {}",
+            s.search_base
+        )));
+    };
 
     // Check the password with a fresh connection bound as the user.
     let mut user_conn = connect(s).await?;
-    let ok = user_conn
-        .simple_bind(&entry.dn, password)
-        .await?
-        .success()
-        .is_ok();
+    let bind = user_conn.simple_bind(&entry.dn, password).await?;
     user_conn.unbind().await.ok();
-    if !ok {
-        return Ok(LdapOutcome::BadCredentials);
+    if bind.rc != 0 {
+        return Ok(LdapOutcome::Rejected(format!("{}: {}", entry.dn, bind_reason(&bind.text))));
     }
 
     let groups = entry
@@ -122,7 +185,35 @@ pub async fn test(s: &LdapSettings) -> anyhow::Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::cn_of;
+    use super::{bind_reason, build_filter, cn_of, user_filter};
+
+    #[test]
+    fn username_placeholder() {
+        assert_eq!(
+            build_filter("sAMAccountName", "(|(sAMAccountName={username})(cn={username}))", "EXAMPLE\\jdoe"),
+            "(|(sAMAccountName=jdoe)(cn=jdoe))"
+        );
+        assert_eq!(
+            build_filter("sAMAccountName", "(objectClass=user)", "jdoe"),
+            "(&(sAMAccountName=jdoe)(objectClass=user))"
+        );
+        assert_eq!(build_filter("sAMAccountName", "", "a*"), "(sAMAccountName=a\\2a)");
+    }
+
+    #[test]
+    fn accepts_domain_forms() {
+        assert_eq!(user_filter("sAMAccountName", "EXAMPLE\\jdoe"), "(sAMAccountName=jdoe)");
+        assert_eq!(
+            user_filter("sAMAccountName", "jdoe@example.local"),
+            "(|(sAMAccountName=jdoe@example.local)(userPrincipalName=jdoe@example.local))"
+        );
+    }
+
+    #[test]
+    fn explains_ad_codes() {
+        let t = "80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 773, v4563";
+        assert_eq!(bind_reason(t), "user must change password at next logon (AD code 773)");
+    }
 
     #[test]
     fn parses_cn() {

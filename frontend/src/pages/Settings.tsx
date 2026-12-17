@@ -159,7 +159,7 @@ function LdapTab({ value, onSaved }: { value: Ldap; onSaved: () => void }) {
         <Field label={t('Username attribute')}><input className="input ltr" value={f.attr_username} onChange={set('attr_username')} /></Field>
         <Field label={t('Mail attribute')}><input className="input ltr" value={f.attr_mail} onChange={set('attr_mail')} /></Field>
         <Field label={t('Display name attribute')}><input className="input ltr" value={f.attr_display_name} onChange={set('attr_display_name')} /></Field>
-        <Field label={t('Extra search filter')}><input className="input ltr" value={f.search_filter} placeholder="(objectClass=user)" onChange={set('search_filter')} /></Field>
+        <Field label={t('Extra search filter')}><input className="input ltr" value={f.search_filter} placeholder="(objectClass=user)  or  (|(sAMAccountName={username})(mail={username}))" onChange={set('search_filter')} /></Field>
         <Field label={t('Admin group (CN)')} hint={t('Members become portal admins.')}><input className="input ltr" value={f.admin_group} onChange={set('admin_group')} /></Field>
         <Field label={t('Sync only groups starting with')} hint={t('Empty = all groups')}><input className="input ltr" value={f.group_prefix} placeholder="AI_" onChange={set('group_prefix')} /></Field>
         <ToggleField label={t('Use LDAPS (TLS)')} checked={f.use_tls} onChange={(v) => setF({ ...f, use_tls: v, port: v && f.port === 389 ? 636 : !v && f.port === 636 ? 389 : f.port })} />

@@ -286,13 +286,24 @@ pub async fn login(State(st): State<AppState>, Json(req): Json<LoginReq>) -> Api
         if !s.enabled {
             return Err(bad());
         }
-        let outcome = ldap::authenticate(&s, &username, &req.password)
-            .await
-            .map_err(|e| {
-                tracing::warn!("ldap error: {e:#}");
-                ApiError::Upstream("sign-in through the directory failed; an admin should check Settings > LDAP".into())
-            })?;
-        let LdapOutcome::Ok(u) = outcome else { return Err(bad()) };
+        let outcome = match ldap::authenticate(&s, &username, &req.password).await {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!("ldap error for '{username}': {e:#}");
+                audit(&st, None, "login_failed", &username, json!({ "method": "ldap", "reason": format!("{e:#}") })).await;
+                return Err(ApiError::Upstream(
+                    "sign-in through the directory failed; an admin should check Settings > LDAP".into(),
+                ));
+            }
+        };
+        let u = match outcome {
+            LdapOutcome::Ok(u) => u,
+            LdapOutcome::Rejected(reason) => {
+                tracing::warn!("ldap sign-in refused for '{username}': {reason}");
+                audit(&st, None, "login_failed", &username, json!({ "method": "ldap", "reason": reason })).await;
+                return Err(bad());
+            }
+        };
         let is_admin = !s.admin_group.is_empty()
             && u.groups.iter().any(|g| g.eq_ignore_ascii_case(&s.admin_group));
         let id = upsert_directory_user(&st.db, "ldap", &u.username, &u.display_name, u.email.as_deref(), is_admin)
